@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Listener - Live Speech Translation</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/live-translation.css') }}">
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+</head>
+<body>
+    <header>
+        <div class="container">
+            <h1>Listener Interface</h1>
+            <p class="session-info">Session ID: <span id="room-id-display">{{ room_id }}</span> | Target Language: <span id="language-display">{{ target_lang }}</span></p>
+        </div>
+    </header>
+
+    <main class="container">
+        <div class="card">
+            <div id="connection-status" class="status">Connecting to server...</div>
+            <div class="room-info">
+                <span>Speakers: <span id="speakers-count">0</span></span>
+                <span>Listeners: <span id="listeners-count">0</span></span>
+            </div>
+            <div class="audio-controls">
+                <button id="enable-audio-btn" class="btn btn-primary">Enable Audio</button>
+                <div class="volume-control">
+                    <label for="volume-slider">Volume:</label>
+                    <input type="range" id="volume-slider" min="0" max="1" step="0.1" value="0.7">
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Translation</h2>
+            <div class="transcript-container" id="transcript-container">
+                <!-- Translations will be added here dynamically -->
+                <div class="welcome-message">
+                    Waiting for translations to appear...
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            // Initialize variables
+            const roomId = '{{ room_id }}';
+            const targetLang = '{{ target_lang }}';
+            let socket = null;
+            let audioContext = null;
+            let audioInitialized = false;
+            let gainNode = null;
+            
+            // Display elements
+            const connectionStatus = document.getElementById('connection-status');
+            const speakersCount = document.getElementById('speakers-count');
+            const listenersCount = document.getElementById('listeners-count');
+            const enableAudioBtn = document.getElementById('enable-audio-btn');
+            const volumeSlider = document.getElementById('volume-slider');
+            const transcriptContainer = document.getElementById('transcript-container');
+            
+            // Initialize Socket.IO
+            initializeSocket();
+            
+            // Button event handlers
+            enableAudioBtn.addEventListener('click', initializeAudio);
+            volumeSlider.addEventListener('input', updateVolume);
+            
+            // Initialize Socket.IO connection
+            function initializeSocket() {
+                socket = io();
+                
+                socket.on('connect', function() {
+                    console.log('Connected to server');
+                    connectionStatus.textContent = 'Connected to server';
+                    connectionStatus.className = 'status connected';
+                    
+                    // Join the room as a listener
+                    socket.emit('join', {
+                        room: roomId,
+                        role: 'listener',
+                        target_language: targetLang
+                    });
+                });
+                
+                socket.on('connection_response', function(data) {
+                    console.log('Connection response:', data);
+                });
+                
+                socket.on('join_response', function(data) {
+                    console.log('Join response:', data);
+                    if (data.status === 'success') {
+                        updateRoomInfo(data.room_info);
+                    }
+                });
+                
+                socket.on('user_joined', function(data) {
+                    console.log('User joined:', data);
+                    updateRoomInfo(data.room_info);
+                });
+                
+                socket.on('user_left', function(data) {
+                    console.log('User left:', data);
+                    // Room info will be updated in a subsequent message
+                });
+                
+                socket.on('transcript', function(data) {
+                    console.log('Original transcript received:', data);
+                    // Display the original transcript
+                    if (data.transcript) {
+                        displayOriginalTranscript(data);
+                    }
+                });
+                
+                socket.on('translation', function(data) {
+                    console.log('Translation received:', data);
+                    // Display the translation
+                    if (data.translation) {
+                        displayTranslation(data);
+                    }
+                    
+                    // If there's audio data, play it
+                    if (data.audio) {
+                        playAudio(data.audio);
+                    }
+                });
+                
+                socket.on('error', function(data) {
+                    console.error('Server error:', data.message);
+                    alert('Error: ' + data.message);
+                });
+                
+                socket.on('disconnect', function() {
+                    console.log('Disconnected from server');
+                    connectionStatus.textContent = 'Disconnected from server';
+                    connectionStatus.className = 'status disconnected';
+                });
+            }
+            
+            // Update room info display
+            function updateRoomInfo(roomInfo) {
+                if (roomInfo) {
+                    speakersCount.textContent = roomInfo.speakers_count || 0;
+                    listenersCount.textContent = roomInfo.listeners_count || 0;
+                }
+            }
+            
+            // Initialize Web Audio API
+            function initializeAudio() {
+                if (audioInitialized) {
+                    return;
+                }
+                
+                try {
+                    // Create audio context
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    audioContext = new AudioContext();
+                    
+                    // Create gain node for volume control
+                    gainNode = audioContext.createGain();
+                    gainNode.gain.value = volumeSlider.value;
+                    gainNode.connect(audioContext.destination);
+                    
+                    // Update UI
+                    enableAudioBtn.textContent = 'Audio Enabled';
+                    enableAudioBtn.disabled = true;
+                    audioInitialized = true;
+                    
+                    // Add class to indicate audio is enabled
+                    document.body.classList.add('audio-enabled');
+                    
+                    console.log('Audio initialized');
+                    
+                    // Clear welcome message
+                    const welcomeMessage = document.querySelector('.welcome-message');
+                    if (welcomeMessage) {
+                        welcomeMessage.remove();
+                    }
+                } catch (error) {
+                    console.error('Error initializing audio:', error);
+                    alert('Error initializing audio: ' + error.message);
+                }
+            }
+            
+            // Update audio volume
+            function updateVolume() {
+                if (gainNode) {
+                    gainNode.gain.value = volumeSlider.value;
+                }
+            }
+            
+            // Display original transcript
+            function displayOriginalTranscript(data) {
+                const transcriptElement = document.createElement('div');
+                transcriptElement.className = 'original';
+                transcriptElement.textContent = data.transcript;
+                transcriptElement.setAttribute('data-id', data.id || Date.now());
+                
+                // Add to container
+                transcriptContainer.appendChild(transcriptElement);
+                
+                // Scroll to bottom
+                transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+            }
+            
+            // Display translation
+            function displayTranslation(data) {
+                const translationElement = document.createElement('div');
+                translationElement.className = 'translation';
+                translationElement.textContent = data.translation;
+                translationElement.setAttribute('data-id', data.id || Date.now());
+                
+                // Add to container
+                transcriptContainer.appendChild(translationElement);
+                
+                // Scroll to bottom
+                transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+            }
+            
+            // Play audio from base64 data
+            function playAudio(audioData) {
+                if (!audioInitialized || !audioContext) {
+                    console.warn('Audio not initialized yet');
+                    return;
+                }
+                
+                try {
+                    // Decode base64 data
+                    const binaryString = atob(audioData);
+                    const len = binaryString.length;
+                    const bytes = new Uint8Array(len);
+                    
+                    for (let i = 0; i < len; i++) {
+                        bytes[i] = binaryString.charCodeAt(i);
+                    }
+                    
+                    // Decode audio data
+                    audioContext.decodeAudioData(bytes.buffer, function(buffer) {
+                        const source = audioContext.createBufferSource();
+                        source.buffer = buffer;
+                        source.connect(gainNode);
+                        source.start(0);
+                    }, function(error) {
+                        console.error('Error decoding audio data:', error);
+                    });
+                } catch (error) {
+                    console.error('Error playing audio:', error);
+                }
+            }
+        });
+    </script>
+    
+    <footer>
+        <div class="container">
+            <div class="prototype-disclaimer">
+                <p><strong>⚠️ Prototype Version</strong></p>
+                <p>This is a prototype application developed by <a href="https://roommateart.com" target="_blank">Roommate Art Company</a>.</p>
+                <p>For more information or support, contact us at <a href="mailto:info@roommateart.com">info@roommateart.com</a></p>
+            </div>
+            <p>&copy; 2025 Roommate Art Company - Live Speech Translation</p>
+        </div>
+    </footer>
+</body>
+</html>

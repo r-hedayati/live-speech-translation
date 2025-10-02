@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Speaker - Live Speech Translation</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/live-translation.css') }}">
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+</head>
+<body>
+    <header>
+        <div class="container">
+            <h1>Speaker Interface</h1>
+            <p class="session-info">Session ID: <span id="room-id-display">{{ room_id }}</span> | Source Language: <span id="language-display">{{ source_lang }}</span></p>
+        </div>
+    </header>
+
+    <main class="container">
+        <div class="card">
+            <div id="connection-status" class="status">Connecting to server...</div>
+            <div class="room-info">
+                <span>Speakers: <span id="speakers-count">0</span></span>
+                <span>Listeners: <span id="listeners-count">0</span></span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Speech Recognition</h2>
+            <div class="audio-meter">
+                <div class="audio-meter-fill" id="audio-meter"></div>
+            </div>
+            <div class="audio-controls">
+                <button id="start-btn" class="btn btn-primary">Start Speaking</button>
+                <button id="stop-btn" class="btn btn-danger" disabled>Stop</button>
+            </div>
+            <div id="recognition-status" class="status">Click "Start Speaking" to begin</div>
+        </div>
+
+        <div class="card">
+            <h2>Transcription & Translation</h2>
+            <div class="transcript-container" id="transcript-container">
+                <!-- Transcripts will be added here dynamically -->
+            </div>
+        </div>
+    </main>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            // Initialize variables
+            const roomId = '{{ room_id }}';
+            const sourceLang = '{{ source_lang }}';
+            let socket = null;
+            let recognition = null;
+            let isRecognizing = false;
+            
+            // Display elements
+            const connectionStatus = document.getElementById('connection-status');
+            const recognitionStatus = document.getElementById('recognition-status');
+            const speakersCount = document.getElementById('speakers-count');
+            const listenersCount = document.getElementById('listeners-count');
+            const startBtn = document.getElementById('start-btn');
+            const stopBtn = document.getElementById('stop-btn');
+            const transcriptContainer = document.getElementById('transcript-container');
+            const audioMeter = document.getElementById('audio-meter');
+            
+            // Initialize Socket.IO
+            initializeSocket();
+            
+            // Button event handlers
+            startBtn.addEventListener('click', startSpeechRecognition);
+            stopBtn.addEventListener('click', stopSpeechRecognition);
+            
+            // Initialize Socket.IO connection
+            function initializeSocket() {
+                socket = io();
+                
+                socket.on('connect', function() {
+                    console.log('Connected to server');
+                    connectionStatus.textContent = 'Connected to server';
+                    connectionStatus.className = 'status connected';
+                    
+                    // Join the room as a speaker
+                    socket.emit('join', {
+                        room: roomId,
+                        role: 'speaker'
+                    });
+                });
+                
+                socket.on('connection_response', function(data) {
+                    console.log('Connection response:', data);
+                });
+                
+                socket.on('join_response', function(data) {
+                    console.log('Join response:', data);
+                    if (data.status === 'success') {
+                        updateRoomInfo(data.room_info);
+                    }
+                });
+                
+                socket.on('user_joined', function(data) {
+                    console.log('User joined:', data);
+                    updateRoomInfo(data.room_info);
+                });
+                
+                socket.on('user_left', function(data) {
+                    console.log('User left:', data);
+                    // Room info will be updated in a subsequent message
+                });
+                
+                socket.on('transcript', function(data) {
+                    console.log('Transcript received:', data);
+                    // We don't need to display our own transcripts, they're already displayed
+                });
+                
+                socket.on('translation', function(data) {
+                    console.log('Translation received:', data);
+                    // Display the translation (even our own)
+                    if (data.translation) {
+                        displayTranslation(data);
+                    }
+                });
+                
+                socket.on('error', function(data) {
+                    console.error('Server error:', data.message);
+                    alert('Error: ' + data.message);
+                });
+                
+                socket.on('disconnect', function() {
+                    console.log('Disconnected from server');
+                    connectionStatus.textContent = 'Disconnected from server';
+                    connectionStatus.className = 'status disconnected';
+                });
+            }
+            
+            // Update room info display
+            function updateRoomInfo(roomInfo) {
+                if (roomInfo) {
+                    speakersCount.textContent = roomInfo.speakers_count || 0;
+                    listenersCount.textContent = roomInfo.listeners_count || 0;
+                }
+            }
+            
+            // Initialize speech recognition
+            function initializeSpeechRecognition() {
+                // Check browser support
+                if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+                    recognitionStatus.textContent = 'Speech recognition not supported in this browser';
+                    recognitionStatus.className = 'status disconnected';
+                    startBtn.disabled = true;
+                    return false;
+                }
+                
+                // Create recognition object
+                const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                recognition = new SpeechRecognition();
+                
+                // Configure recognition
+                recognition.continuous = true;
+                recognition.interimResults = true;
+                recognition.lang = sourceLang; // Set language
+                
+                // Recognition event handlers
+                recognition.onstart = function() {
+                    isRecognizing = true;
+                    recognitionStatus.textContent = 'Listening...';
+                    recognitionStatus.className = 'status listening';
+                    startBtn.disabled = true;
+                    stopBtn.disabled = false;
+                    console.log('Speech recognition started');
+                };
+                
+                recognition.onresult = function(event) {
+                    let interimTranscript = '';
+                    let finalTranscript = '';
+                    
+                    for (let i = event.resultIndex; i < event.results.length; ++i) {
+                        const transcript = event.results[i][0].transcript;
+                        
+                        if (event.results[i].isFinal) {
+                            finalTranscript += transcript;
+                        } else {
+                            interimTranscript += transcript;
+                        }
+                    }
+                    
+                    // Display transcripts
+                    displayRecognition(finalTranscript, interimTranscript);
+                    
+                    // Send final transcripts to server for translation
+                    if (finalTranscript) {
+                        socket.emit('speech', {
+                            room: roomId,
+                            transcript: finalTranscript,
+                            final: true,
+                            language: sourceLang
+                        });
+                    }
+                    
+                    // Update audio meter randomly (just for visual effect - in a real app, 
+                    // we'd use audio levels from the microphone)
+                    updateAudioMeter();
+                };
+                
+                recognition.onerror = function(event) {
+                    console.error('Speech recognition error:', event.error);
+                    recognitionStatus.textContent = 'Error: ' + event.error;
+                    recognitionStatus.className = 'status disconnected';
+                    
+                    // Restart on some errors
+                    if (event.error === 'network' || event.error === 'aborted') {
+                        setTimeout(startSpeechRecognition, 1000);
+                    }
+                };
+                
+                recognition.onend = function() {
+                    isRecognizing = false;
+                    recognitionStatus.textContent = 'Speech recognition ended';
+                    recognitionStatus.className = 'status';
+                    startBtn.disabled = false;
+                    stopBtn.disabled = true;
+                    console.log('Speech recognition ended');
+                };
+                
+                return true;
+            }
+            
+            // Start speech recognition
+            function startSpeechRecognition() {
+                if (!recognition && !initializeSpeechRecognition()) {
+                    return;
+                }
+                
+                if (!isRecognizing) {
+                    recognition.start();
+                }
+            }
+            
+            // Stop speech recognition
+            function stopSpeechRecognition() {
+                if (recognition && isRecognizing) {
+                    recognition.stop();
+                }
+            }
+            
+            // Display recognition results
+            function displayRecognition(finalText, interimText) {
+                // Create or update interim element
+                let interimElement = document.getElementById('interim-transcript');
+                if (!interimElement) {
+                    interimElement = document.createElement('div');
+                    interimElement.id = 'interim-transcript';
+                    interimElement.className = 'interim';
+                    transcriptContainer.appendChild(interimElement);
+                }
+                
+                // Update interim text
+                if (interimText) {
+                    interimElement.textContent = interimText;
+                    interimElement.style.display = 'block';
+                } else {
+                    interimElement.style.display = 'none';
+                }
+                
+                // Handle final text
+                if (finalText) {
+                    const finalElement = document.createElement('div');
+                    finalElement.className = 'final original';
+                    finalElement.textContent = finalText;
+                    
+                    // Place before interim element
+                    transcriptContainer.insertBefore(finalElement, interimElement);
+                    
+                    // Scroll to bottom
+                    transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+                }
+            }
+            
+            // Display translation
+            function displayTranslation(data) {
+                const translationElement = document.createElement('div');
+                translationElement.className = 'translation';
+                translationElement.textContent = data.translation;
+                
+                // Add to container
+                transcriptContainer.appendChild(translationElement);
+                
+                // Scroll to bottom
+                transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+            }
+            
+            // Simulate audio meter for visual effect
+            function updateAudioMeter() {
+                if (isRecognizing) {
+                    const level = Math.floor(Math.random() * 40) + 20; // Random between 20-60%
+                    audioMeter.style.width = level + '%';
+                } else {
+                    audioMeter.style.width = '0%';
+                }
+            }
+            
+            // Set interval for audio meter updates
+            setInterval(updateAudioMeter, 100);
+        });
+    </script>
+    
+    <footer>
+        <div class="container">
+            <div class="prototype-disclaimer">
+                <p><strong>⚠️ Prototype Version</strong></p>
+                <p>This is a prototype application developed by <a href="https://roommateart.com" target="_blank">Roommate Art Company</a>.</p>
+                <p>For more information or support, contact us at <a href="mailto:info@roommateart.com">info@roommateart.com</a></p>
+            </div>
+            <p>&copy; 2025 Roommate Art Company - Live Speech Translation</p>
+        </div>
+    </footer>
+</body>
+</html>
